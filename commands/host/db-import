@@ -16,6 +16,9 @@
 ## cache:clear ; autres types → aucune. Les étapes propres à un projet se
 ## déclarent dans un hook post-import-db de son .ddev/config.yaml.
 ##
+## Sur un projet PostgreSQL, un dump .sql (.gz, .bz2, .xz) passe par un filtre :
+## DROP de « pg_dump --clean », OWNER TO et GRANT/REVOKE du serveur sont retirés.
+##
 ## Le dossier des dumps est "files/dumps" par défaut. Surchargeable par projet
 ## via la variable DB_DUMP_DIR dans le .env.local, le .env ou le .ddev/.env :
 ##   DB_DUMP_DIR=dumps
@@ -185,6 +188,51 @@ for step in ${post_steps[@]+"${post_steps[@]}"}; do
 done
 no_steps_hint="Aucune étape après l'import pour le type « ${DDEV_PROJECT_TYPE:-inconnu} » : les déclarer au besoin dans un hook post-import-db du .ddev/config.yaml."
 
+# PostgreSQL : psql importe avec ON_ERROR_STOP, et un dump de serveur échoue
+# sur une base que import-db vient de recréer vide, faute de rôles et d'objets.
+# Le dump passe donc par un filtre, qui retire ce qui ne peut que planter en
+# local, comme le ferait « pg_restore --no-owner --no-acl » :
+# - les DROP de « pg_dump --clean » (sans --if-exists), avant le premier objet
+#   créé : plus loin, une ligne en DROP peut venir d'un corps de fonction ;
+# - les « ALTER … OWNER TO » : tout appartient alors à l'utilisateur DDEV ;
+# - les GRANT / REVOKE / ALTER DEFAULT PRIVILEGES des sections « Type: ACL »,
+#   qui visent des rôles du serveur.
+# Les lignes de données (COPY … FROM stdin jusqu'à « \. ») ne sont jamais
+# filtrées. Les comptes vont dans le fichier « out » : clean, owner, acl.
+# shellcheck disable=SC2016  # programme awk, pas de développement shell
+PG_FILTER='
+copy { print; if ($0 == "\\.") copy = 0; next }
+/^COPY .* FROM stdin;$/ { copy = 1; head = 0; print; next }
+/^-- (Data for )?Name: / { head = 0; acl = ($0 ~ /; Type: (DEFAULT )?ACL;/) }
+/^CREATE / { head = 0 }
+head && (/^DROP / || /^ALTER .* (DROP|DETACH) /) { clean++; next }
+/^ALTER .* OWNER TO [^ ]+;$/ { owner++; next }
+acl && (/^GRANT / || /^REVOKE / || /^ALTER DEFAULT PRIVILEGES /) { nacl++; next }
+$0 == "CREATE SCHEMA public;" { print "CREATE SCHEMA IF NOT EXISTS public;"; next }
+{ print }
+END { print clean + 0, owner + 0, nacl + 0 > out }
+'
+# DDEV_DATABASE_FAMILY (postgres, mariadb, mysql), sinon le préfixe de
+# DDEV_DATABASE (« postgres:18 »).
+db_family="${DDEV_DATABASE:-}"
+db_family="${DDEV_DATABASE_FAMILY:-${db_family%%:*}}"
+pg_decompress=""
+pg_note=""
+if [ "$db_family" = postgres ]; then
+  case "$dump_file" in
+    *.sql|*.mysql)       pg_decompress="cat" ;;
+    *.sql.gz|*.mysql.gz) pg_decompress="gzip -dc" ;;
+    *.sql.bz2)           pg_decompress="bzip2 -dc" ;;
+    *.sql.xz)            pg_decompress="xz -dc" ;;
+    *)                   pg_note="archive importée telle quelle, sans filtrage (décompresser le dump pour en profiter)" ;;
+  esac
+  if [ -n "$pg_decompress" ] && ! command -v "${pg_decompress%% *}" >/dev/null 2>&1; then
+    pg_note="« ${pg_decompress%% *} » introuvable, dump importé tel quel, sans filtrage"
+    pg_decompress=""
+  fi
+  [ -z "$pg_decompress" ] || pg_note="filtrage des DROP de --clean, OWNER TO et droits (GRANT/REVOKE) du serveur"
+fi
+
 # Le dump peut venir d'ailleurs que du dossier de dumps (chemin explicite).
 dump_parent="$(cd "$(dirname "$dump_file")" && pwd)"
 if [ -d "$dump_dir" ] && [ "$dump_parent" = "$(cd "$dump_dir" && pwd)" ]; then
@@ -197,11 +245,16 @@ echo "Projet     : ${DDEV_PROJECT:-?} (type ${DDEV_PROJECT_TYPE:-inconnu})"
 echo "Dossier    : $dump_dir_display"
 echo "Dump       : $(basename "$dump_file") ($(du -h "$dump_file" | cut -f1), $(fmt_epoch "$(file_mtime "$dump_file")"))"
 echo "Actions    : vidage base + import${steps_label:+, puis $steps_label}"
+[ -z "$pg_note" ] || echo "PostgreSQL : $pg_note"
 echo
 
 if $dry_run; then
   echo "[dry-run] Commandes qui seraient exécutées :"
-  echo "  ddev import-db --file=$dump_file"
+  if [ -n "$pg_decompress" ]; then
+    echo "  $pg_decompress $dump_file | <filtre PostgreSQL> | ddev import-db --no-progress"
+  else
+    echo "  ddev import-db --file=$dump_file"
+  fi
   for step in ${post_steps[@]+"${post_steps[@]}"}; do
     echo "  ddev $step"
   done
@@ -219,7 +272,25 @@ fi
 
 # import-db vide la base avant d'importer (comportement par défaut, cf. --no-drop).
 echo "==> Vidage de la base et import du dump"
-ddev import-db --file="$dump_file"
+import_failed() {
+  echo "Erreur : l'import a échoué. La base, vidée avant l'import, est maintenant vide ou incomplète ; étapes suivantes non lancées." >&2
+  # import-db affiche la sortie d'erreur de psql, mais noyée avant son aide.
+  if [ "$db_family" = postgres ]; then
+    echo "  psql s'arrête à la première erreur : elle est affichée plus haut, après « stderr: »." >&2
+  fi
+  exit 1
+}
+if [ -n "$pg_decompress" ]; then
+  counts="$(mktemp)"
+  trap 'rm -f "$counts"' EXIT
+  # shellcheck disable=SC2086  # découpage voulu : « gzip -dc » → gzip -dc
+  $pg_decompress "$dump_file" | awk -v head=1 -v out="$counts" "$PG_FILTER" \
+    | ddev import-db --no-progress || import_failed
+  read -r n_clean n_owner n_acl < "$counts" || true
+  echo "Filtré     : ${n_clean:-0} DROP de --clean, ${n_owner:-0} OWNER TO, ${n_acl:-0} GRANT/REVOKE"
+else
+  ddev import-db --file="$dump_file" || import_failed
+fi
 
 for step in ${post_steps[@]+"${post_steps[@]}"}; do
   echo "==> $step"

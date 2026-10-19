@@ -15,6 +15,7 @@
 ## - PREPROD_DB_NAME, sans PREPROD_DB_PATH : fait un dump frais par mysqldump, envoyé
 ##   directement en local, sans fichier sur le serveur. Identifiants dans le
 ##   ~/.my.cnf du compte SSH ; nom du fichier d'après PREPROD_URL.
+##   Refusé sur un projet PostgreSQL (mysqldump seulement).
 ## Destination locale : LOCAL_DB_PATH, sinon DB_DUMP_DIR (.env.local, .env puis
 ## .ddev/.env — le dossier de dumps de db-import), sinon files/dumps.
 
@@ -100,6 +101,15 @@ if [ -n "$PREPROD_DB_PATH" ]; then
   [ -n "$PREPROD_PATH" ] || missing PREPROD_PATH
 elif [ -z "$PREPROD_DB_NAME" ]; then
   echo "Erreur : PREPROD_DB_PATH ou PREPROD_DB_NAME manquant — PREPROD_DB_PATH pour rapatrier les dumps du serveur, PREPROD_DB_NAME pour un dump mysqldump envoyé directement en local." >&2
+  exit 1
+fi
+
+# Le mode PREPROD_DB_NAME ne sait faire que des dumps MySQL/MariaDB (mysqldump) :
+# sur un projet PostgreSQL, il rapatrierait un dump inimportable.
+db_family="${DDEV_DATABASE:-}"
+db_family="${DDEV_DATABASE_FAMILY:-${db_family%%:*}}"
+if [ -z "$PREPROD_DB_PATH" ] && [ "$db_family" = postgres ]; then
+  echo "Erreur : le mode PREPROD_DB_NAME passe par mysqldump, inutilisable sur un projet PostgreSQL. Définir PREPROD_DB_PATH (avec PREPROD_PATH) pour rapatrier les dumps pg_dump du serveur : db-import les filtre à l'import." >&2
   exit 1
 fi
 

@@ -111,6 +111,27 @@ hooks:
 Drupal. Les autres projets obtiennent leurs dumps par `mysqldump`, via `db-{prod,preprod}-get`
 (voir [Dump sans drush](#dump-sans-drush)).
 
+### PostgreSQL
+
+Sur un projet PostgreSQL (`database: postgres:…` dans le `.ddev/config.yaml`), `db-import` fait
+passer le dump par un filtre avant `ddev import-db` : `psql` s'arrête à la première erreur, et un
+dump de serveur échoue sur la base locale fraîchement recréée. Le filtre retire, comme le ferait
+`pg_restore --no-owner --no-acl` :
+
+- les `DROP …` d'un `pg_dump --clean` sans `--if-exists`, avant le premier objet créé ;
+- les `ALTER … OWNER TO …` : tout appartient alors à l'utilisateur DDEV ;
+- les `GRANT` / `REVOKE` / `ALTER DEFAULT PRIVILEGES` des sections de droits du dump, qui visent
+  des rôles du serveur.
+
+Les lignes de données (`COPY … FROM stdin`) et les corps de fonction ne sont jamais touchés, et
+le nombre d'instructions retirées est affiché. Les dumps `.sql`, `.sql.gz`, `.sql.bz2` et
+`.sql.xz` sont filtrés ; les archives (`.zip`, `.tgz`, `.tar.gz`) sont importées telles quelles,
+avec un avertissement. Les projets MariaDB et MySQL ne sont pas concernés.
+
+Quand un import échoue, `db-import` signale que la base est maintenant vide ou incomplète et ne
+lance pas les étapes suivantes ; en PostgreSQL, l'erreur de `psql` est celle affichée après
+`stderr:`.
+
 ### Serveur distant (production / pré-production)
 
 | Commande | Description |
@@ -167,6 +188,9 @@ dumps local : rien n'est écrit sur le serveur. Seules `PROD_USER`, `PROD_HOST` 
   est supprimé, y compris sur Ctrl-C.
 - Si les deux variables sont définies, `PROD_DB_PATH` l'emporte : ce sont les dumps existants
   du serveur qui sont rapatriés.
+- Sur un projet PostgreSQL, ce mode s'arrête en erreur : il ne connaît que `mysqldump`. Passer
+  par `PROD_DB_PATH` pour rapatrier les dumps `pg_dump` du serveur, que `db-import` filtre à
+  l'import.
 
 ### Dossier de dumps local
 

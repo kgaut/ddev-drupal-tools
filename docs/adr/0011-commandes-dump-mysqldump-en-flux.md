@@ -1,6 +1,6 @@
 # 0011 — Sans drush, `db-*-get` fait un mysqldump envoyé directement en local
 
-- **Statut** : En vigueur
+- **Statut** : Complétée par `0015-commandes-import-postgresql-filtre`
 - **Date** : 17/09/2026
 - **Ticket** : #11
 - **Périmètre** : commandes
@@ -109,3 +109,5 @@ Supposé :
 
 - **17/09/2026** : ADR écrite dans #11, sur le go de Kevin, à partir de la commande et des
   contraintes relevées par la session datafcid.
+- **19/10/2026** : complétée par `0015-commandes-import-postgresql-filtre` (#15) : le mode
+  `<ENV>_DB_NAME` est refusé sur un projet PostgreSQL, faute de mode `pg_dump`.

@@ -62,7 +62,9 @@ STUB
 }
 
 # Stub ddev, pour appeler les scripts directement : chaque appel est noté dans
-# $TESTDIR/ddev.log, et « export-db --file=… » crée le fichier attendu.
+# $TESTDIR/ddev.log, « export-db --file=… » crée le fichier attendu, et un
+# « import-db » sans --file garde ce qu'il reçoit dans $TESTDIR/import.sql.
+# STUB_DDEV_FAIL=import-db fait échouer l'import, comme psql (code 3).
 stub_ddev() {
   mkdir -p "$TESTDIR/bin"
   cat > "$TESTDIR/bin/ddev" <<'STUB'
@@ -71,6 +73,10 @@ echo "$*" >> "$TESTDIR/ddev.log"
 if [ "$1" = export-db ]; then
   for a in "$@"; do case "$a" in --file=*) : > "${a#--file=}" ;; esac; done
 fi
+if [ "$1" = import-db ] && [[ " $* " != *" --file="* ]]; then
+  cat > "$TESTDIR/import.sql"
+fi
+[ "${STUB_DDEV_FAIL:-}" != "$1" ] || exit 3
 exit 0
 STUB
   chmod +x "$TESTDIR/bin/ddev"
@@ -405,6 +411,89 @@ console cache:clear" ]
   [[ "$output" == *"ddev console cache:clear"* ]]
   [[ "$output" != *"drush"* ]]
   [ ! -e "$TESTDIR/ddev.log" ]
+}
+
+@test "db-import : en PostgreSQL, les DROP de --clean, OWNER TO et GRANT sont filtrés, pas les données" {
+  stub_ddev
+  rm "$PROJDIR/files/dumps/dump.sql.gz"
+  gzip -c "$ADDON_DIR/tests/fixtures/pg_dump-clean.sql" > "$PROJDIR/files/dumps/pg.sql.gz"
+  DDEV_DATABASE_FAMILY=postgres DDEV_PROJECT_TYPE=drupal11 run bash "$ADDON_DIR/commands/host/db-import" -y
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TESTDIR/ddev.log")" = "import-db --no-progress
+drush deploy
+drush cr
+drush uli" ]
+  [[ "$output" == *"Filtré     : 11 DROP de --clean, 5 OWNER TO, 1 GRANT/REVOKE"* ]]
+  run grep -cE '^DROP (TABLE|INDEX|SEQUENCE|FUNCTION) public|OWNER TO srvrole|^GRANT|DROP CONSTRAINT|DROP DEFAULT' "$TESTDIR/import.sql"
+  [ "$output" = 0 ]
+  # Intacts : lignes de données qui ressemblent à du SQL, corps de fonction,
+  # méta-commandes \restrict de pg_dump, et tout le reste du dump.
+  grep -qx $'1\tDROP TABLE node;' "$TESTDIR/import.sql"
+  grep -qx $'2\tALTER TABLE x OWNER TO y;' "$TESTDIR/import.sql"
+  grep -qx 'DROP TABLE IF EXISTS tmp_x;' "$TESTDIR/import.sql"
+  grep -q '^\\unrestrict ' "$TESTDIR/import.sql"
+  [ "$(wc -l < "$TESTDIR/import.sql")" -eq $(( $(wc -l < "$ADDON_DIR/tests/fixtures/pg_dump-clean.sql") - 17 )) ]
+}
+
+@test "db-import : PostgreSQL détecté par DDEV_DATABASE, dump .sql non compressé" {
+  stub_ddev
+  rm "$PROJDIR/files/dumps/dump.sql.gz"
+  grep -v '^DROP \|DROP CONSTRAINT\|DROP DEFAULT' "$ADDON_DIR/tests/fixtures/pg_dump-clean.sql" > "$PROJDIR/files/dumps/pg.sql"
+  DDEV_DATABASE=postgres:18 DDEV_PROJECT_TYPE=php run bash "$ADDON_DIR/commands/host/db-import" -y
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Filtré     : 0 DROP de --clean, 5 OWNER TO, 1 GRANT/REVOKE"* ]]
+  ! grep -q 'OWNER TO srvrole' "$TESTDIR/import.sql"
+}
+
+@test "db-import : MariaDB et MySQL gardent l'import direct, sans filtrage" {
+  stub_ddev
+  DDEV_DATABASE=mariadb:10.11 DDEV_PROJECT_TYPE=php run bash "$ADDON_DIR/commands/host/db-import" -y
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TESTDIR/ddev.log")" = "import-db --file=$PROJDIR/files/dumps/dump.sql.gz" ]
+  [[ "$output" != *"PostgreSQL"* ]]
+}
+
+@test "db-import : en PostgreSQL, une archive est importée telle quelle, avec un avertissement" {
+  stub_ddev
+  rm "$PROJDIR/files/dumps/dump.sql.gz"
+  touch "$PROJDIR/files/dumps/pg.tar.gz"
+  DDEV_DATABASE_FAMILY=postgres DDEV_PROJECT_TYPE=php run bash "$ADDON_DIR/commands/host/db-import" -y
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TESTDIR/ddev.log")" = "import-db --file=$PROJDIR/files/dumps/pg.tar.gz" ]
+  [[ "$output" == *"sans filtrage"* ]]
+}
+
+@test "db-import -n : le dry-run PostgreSQL annonce le filtrage" {
+  stub_ddev
+  DDEV_DATABASE_FAMILY=postgres DDEV_PROJECT_TYPE=php run bash "$ADDON_DIR/commands/host/db-import" -n
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"gzip -dc $PROJDIR/files/dumps/dump.sql.gz | <filtre PostgreSQL> | ddev import-db --no-progress"* ]]
+  [ ! -e "$TESTDIR/ddev.log" ]
+}
+
+@test "db-import : un import en échec le dit, sans lancer les étapes suivantes" {
+  stub_ddev
+  gzip -c "$ADDON_DIR/tests/fixtures/pg_dump-clean.sql" > "$PROJDIR/files/dumps/dump.sql.gz"
+  DDEV_DATABASE_FAMILY=postgres STUB_DDEV_FAIL=import-db DDEV_PROJECT_TYPE=drupal11 \
+    run bash "$ADDON_DIR/commands/host/db-import" -y
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"vide ou incomplète"* ]]
+  [[ "$output" == *"stderr:"* ]]
+  [[ "$output" != *"Filtré"* ]]
+  [ "$(cat "$TESTDIR/ddev.log")" = "import-db --no-progress" ]
+}
+
+@test "db-prod-get : le mode PROD_DB_NAME refuse un projet PostgreSQL, sans appel SSH" {
+  stub_ssh_scp
+  printf 'PROD_USER=user\nPROD_HOST=example.test\nPROD_DB_NAME=appdb\n' > "$PROJDIR/.env"
+  export PATH="$TESTDIR/bin:$PATH"
+  export DDEV_APPROOT="$PROJDIR"
+  DDEV_DATABASE=postgres:18 run bash "$ADDON_DIR/commands/host/db-prod-get"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"PostgreSQL"* ]]
+  [[ "$output" == *"PROD_DB_PATH"* ]]
+  [[ "$output" != *"dump.sql.gz"* ]]
+  [ ! -d "$PROJDIR/files/dumps" ]
 }
 
 @test "db-export : drush cr pour Drupal seulement" {

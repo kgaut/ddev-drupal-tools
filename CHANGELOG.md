@@ -2,6 +2,10 @@
 
 > 🇫🇷 [Version française](CHANGELOG.fr.md)
 
+## Unreleased
+
+- `db-import` imports PostgreSQL server dumps: on a PostgreSQL project, it streams `.sql[.gz|.bz2|.xz]` dumps through a filter that removes the `DROP` statements of `pg_dump --clean`, the `OWNER TO` statements and the ACL `GRANT`/`REVOKE`, which made `psql` stop on the freshly recreated database and left it empty; data and function bodies are left untouched. A failed import now says that the database is empty or incomplete. `db-*-get` refuses its `mysqldump` mode on PostgreSQL projects. See ADR `0015-commandes-import-postgresql-filtre` (#15)
+
 ## 0.4.1 — 2026-09-17
 
 - Stop `ddev start` from listing the add-on's global commands as custom configuration ("Remove unexpected '#ddev-generated' comments") in every project but the one used to install it: DDEV only recognizes add-on files through the current project's manifest, so the installed files now also carry `#ddev-silent-no-warn`. See ADR `0012-installation-marqueur-ddev-silent-no-warn` (#12)
