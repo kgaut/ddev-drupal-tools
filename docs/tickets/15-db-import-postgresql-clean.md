@@ -3,7 +3,7 @@
 - **Ticket** : https://gitlab.kgaut.net/Kgaut.NET/ddev-drupal-tools/-/work_items/15 (`bug`)
 - **Branche** : `15-db-import-postgres-clean`
 - **MR** : !13, https://gitlab.kgaut.net/Kgaut.NET/ddev-drupal-tools/-/merge_requests/13
-- **Statut** : implémenté sur la branche, en MR ; pas encore releasé (milestone 0.4.2)
+- **Statut** : **releasé en 0.4.2** le 19/10/2026 (go de Kevin)
 - **Tickets liés** : #16 (mode `pg_dump` dans `db-*-get`, reporté), #11 (mode mysqldump en flux)
 
 ## Demande

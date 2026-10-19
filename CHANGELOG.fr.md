@@ -2,7 +2,7 @@
 
 > 🇬🇧 [English version](CHANGELOG.md)
 
-## Non publié
+## 0.4.2 — 2026-10-19
 
 - `db-import` importe les dumps PostgreSQL de serveur : sur un projet PostgreSQL, les dumps `.sql[.gz|.bz2|.xz]` passent par un filtre qui retire les `DROP` de `pg_dump --clean`, les `OWNER TO` et les `GRANT`/`REVOKE` de droits, qui arrêtaient `psql` sur la base fraîchement recréée et la laissaient vide ; données et corps de fonction ne sont pas touchés. Un import en échec signale désormais que la base est vide ou incomplète. `db-*-get` refuse son mode `mysqldump` sur un projet PostgreSQL. Voir l'ADR `0015-commandes-import-postgresql-filtre` (#15)
 
